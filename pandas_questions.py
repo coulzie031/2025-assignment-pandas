@@ -15,9 +15,16 @@ import matplotlib.pyplot as plt
 
 def load_data():
     """Load data from the CSV files referundum/regions/departments."""
-    referendum = pd.DataFrame({})
-    regions = pd.DataFrame({})
-    departments = pd.DataFrame({})
+    referendum = pd.read_csv(
+        "data/referendum.csv",
+        sep=";",
+        dtype={"Department code": str, "Town code": str},
+    )
+    regions = pd.read_csv("data/regions.csv", dtype={"code": str})
+    departments = pd.read_csv(
+        "data/departments.csv",
+        dtype={"code": str, "region_code": str},
+    )
 
     return referendum, regions, departments
 
@@ -28,8 +35,29 @@ def merge_regions_and_departments(regions, departments):
     The columns in the final DataFrame should be:
     ['code_reg', 'name_reg', 'code_dep', 'name_dep']
     """
+    reg = regions.rename(
+        columns={"code": "code_reg", "name": "name_reg"}
+    )[["code_reg", "name_reg"]].copy()
 
-    return pd.DataFrame({})
+    dep = departments.rename(
+        columns={
+            "region_code": "code_reg",
+            "code": "code_dep",
+            "name": "name_dep",
+        }
+    )[["code_reg", "code_dep", "name_dep"]].copy()
+
+    reg["code_reg"] = reg["code_reg"].astype(str).str.strip()
+    dep["code_reg"] = dep["code_reg"].astype(str).str.strip()
+
+    dep["code_dep"] = dep["code_dep"].astype(str).str.strip()
+    mask_num = dep["code_dep"].str.fullmatch(r"\d+")
+    dep.loc[mask_num, "code_dep"] = dep.loc[mask_num, "code_dep"].str.zfill(2)
+
+    merged = dep.merge(reg, on="code_reg", how="inner")
+    merged = merged[["code_reg", "name_reg", "code_dep", "name_dep"]]
+
+    return merged
 
 
 def merge_referendum_and_areas(referendum, regions_and_departments):
@@ -41,8 +69,23 @@ def merge_referendum_and_areas(referendum, regions_and_departments):
     DOM-TOM-COM departments are departements that are remote from metropolitan
     France, like Guadaloupe, Reunion, or Tahiti.
     """
+    ref = referendum.copy()
+    ref["code_dep"] = ref["Department code"].astype(str).str.strip()
+    mask_num = ref["code_dep"].str.fullmatch(r"\d+")
+    ref.loc[mask_num, "code_dep"] = ref.loc[mask_num, "code_dep"].str.zfill(2)
 
-    return pd.DataFrame({})
+    ref = ref[~ref["code_dep"].str.contains("Z", na=False)].copy()
+
+    areas = regions_and_departments.copy()
+    areas["code_dep"] = areas["code_dep"].astype(str).str.strip()
+    mask_num = areas["code_dep"].str.fullmatch(r"\d+")
+    areas.loc[mask_num, "code_dep"] = (
+        areas.loc[mask_num, "code_dep"].str.zfill(2)
+    )
+
+    merged = ref.merge(areas, on="code_dep", how="inner")
+
+    return merged
 
 
 def compute_referendum_result_by_regions(referendum_and_areas):
@@ -51,8 +94,20 @@ def compute_referendum_result_by_regions(referendum_and_areas):
     The return DataFrame should be indexed by `code_reg` and have columns:
     ['name_reg', 'Registered', 'Abstentions', 'Null', 'Choice A', 'Choice B']
     """
+    df = referendum_and_areas.copy()
+    cols = ["Registered", "Abstentions", "Null", "Choice A", "Choice B"]
 
-    return pd.DataFrame({})
+    for col in cols:
+        df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0).astype(int)
+
+    out = (
+        df.groupby(["code_reg", "name_reg"], as_index=False)[cols]
+        .sum()
+        .set_index("code_reg")
+    )
+    out = out[["name_reg"] + cols]
+
+    return out
 
 
 def plot_referendum_map(referendum_result_by_regions):
@@ -64,8 +119,26 @@ def plot_referendum_map(referendum_result_by_regions):
       should display the rate of 'Choice A' over all expressed ballots.
     * Return a gpd.GeoDataFrame with a column 'ratio' containing the results.
     """
+    gdf_geo = gpd.read_file("data/regions.geojson")
 
-    return gpd.GeoDataFrame({})
+    if "code_reg" not in gdf_geo.columns and "code" in gdf_geo.columns:
+        gdf_geo = gdf_geo.rename(columns={"code": "code_reg"})
+    if "name_reg" not in gdf_geo.columns and "name" in gdf_geo.columns:
+        gdf_geo = gdf_geo.rename(columns={"name": "name_reg"})
+
+    gdf_geo["code_reg"] = gdf_geo["code_reg"].astype(str).str.strip()
+
+    df_res = referendum_result_by_regions.reset_index().copy()
+    df_res["code_reg"] = df_res["code_reg"].astype(str).str.strip()
+
+    gdf = gdf_geo.merge(df_res, on="code_reg", how="inner")
+
+    expressed = gdf["Choice A"] + gdf["Choice B"]
+    gdf["ratio"] = (gdf["Choice A"] / expressed).astype(float)
+
+    gdf.plot(column="ratio", legend=True)
+
+    return gdf
 
 
 if __name__ == "__main__":
